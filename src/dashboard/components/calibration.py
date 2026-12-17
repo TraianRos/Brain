@@ -34,6 +34,7 @@ import warnings
 import re
 import zipfile
 import os
+import shutil
 import base64
 from datetime import datetime
 from io import BytesIO
@@ -60,6 +61,20 @@ class Calibration():
                                         # nucleo expects steering values multiplied by 10 (e.g. 5° becomes 50) for integer efficiency
         
         self.MAX_ANGLE_TOLERANCE = max_angle_tolerance  # tolerance for detecting max angle (5% by default)
+
+        # how long to wait for the Nucleo to answer a vcdCalib command, and how long
+        # past the commanded run time to wait for the end-of-run signal
+        self.PWM_RESPONSE_TIMEOUT_S = 3.0
+        self.RUN_DONE_MARGIN_S = 5.0
+
+        # all generated firmware files live under Brain/runtime/calibration,
+        # independent of the directory the program was started from
+        self.CALIBRATION_DIR = os.path.abspath(os.path.join(
+            os.path.dirname(__file__), '..', '..', '..', 'runtime', 'calibration'
+        ))
+        self.TEMPLATES_DIR = os.path.join(self.CALIBRATION_DIR, 'templates')
+        self.SOURCE_DIR = os.path.join(self.CALIBRATION_DIR, 'source')
+        self.DRIVERS_OUTPUT_DIR = os.path.join(self.SOURCE_DIR, 'drivers')
                                         
         self.queuesList = queuesList
 
@@ -169,17 +184,7 @@ class Calibration():
             self.complete_calibration_process(socketId)
 
         elif action == 'save_calibration':
-            self.calculate_polynomial_coefficients("Speed")
-            self.calculate_polynomial_coefficients("Steer")
-
-            zip_data = self.create_source_zip()
-
-            self.socketio.emit('Calibration', {
-                'action': 'calibration_saved', 
-                'success': True,
-                'zipData': zip_data
-            }, room=socketId)
-            get_logger("Calibration").info(f"Calibration files successfully generated and saved")
+            self.save_calibration(socketId)
 
         elif action == 'get_status':
             self.send_calibration_status(socketId)
@@ -308,22 +313,67 @@ class Calibration():
         else:
             steer_value = self.current_command['desiredSteer'] * 10 * (-1 if direction == 'left' else 1)
 
-        self.controlCalibSender.send({
-            'Time': self.current_command['time'], 
-            'Speed': self.current_command['desiredSpeed'], 
-            'Steer': steer_value
-        })
-        
-        calibPWMData = self.calibPWMDataSubscriber.receive_with_block()
-        if calibPWMData is not None:
-            self.current_command['actualSpeedPWM'] = calibPWMData['speedPWM']
-            self.current_command['actualSteerPWM'] = calibPWMData['steerPWM']
-        
-        calibRunDone = self.calibRunDoneSubscriber.receive_with_block()
-        if calibRunDone is not None:
-            self.socketio.emit('Calibration', {'action': 'calibration_run_done'}, room=socketId)
+        calibPWMData, error = self._execute_calibration_run(
+            self.current_command['time'],
+            self.current_command['desiredSpeed'],
+            steer_value
+        )
+        if error is not None:
+            # the run did not happen (or never finished): keep the step so it can be retried
+            self._emit_run_error(error, socketId)
+            return
+
+        self.current_command['actualSpeedPWM'] = calibPWMData['speedPWM']
+        self.current_command['actualSteerPWM'] = calibPWMData['steerPWM']
+        self.socketio.emit('Calibration', {'action': 'calibration_run_done'}, room=socketId)
 
         self.current_step += 1
+
+
+    def _execute_calibration_run(self, time_ds, speed, steer):
+        """Send one vcdCalib command and wait for the Nucleo's PWM answer and end-of-run signal.
+
+        Returns:
+            (pwm_data, None) on success, or (None, error_message) if the board refused
+            the run or did not answer in time.
+        """
+        # drop stale answers from an earlier run that timed out
+        self.calibPWMDataSubscriber.empty()
+        self.calibRunDoneSubscriber.empty()
+
+        self.controlCalibSender.send({
+            'Time': time_ds,
+            'Speed': speed,
+            'Steer': steer
+        })
+
+        calibPWMData = self.calibPWMDataSubscriber.receive_with_timeout(self.PWM_RESPONSE_TIMEOUT_S)
+        if calibPWMData is None:
+            return None, ("The Nucleo did not answer the calibration command. "
+                          "Check the serial connection and try again.")
+
+        if 'error' in calibPWMData:
+            board_error = str(calibPWMData['error'])
+            if 'kl 30' in board_error.lower():
+                return None, ("The Nucleo refused the run: KL 30 is required. "
+                              "Switch the car to KL 30 from the dashboard and try again.")
+            return None, f"The Nucleo refused the run: {board_error}"
+
+        run_done_timeout = time_ds / 10.0 + self.RUN_DONE_MARGIN_S
+        calibRunDone = self.calibRunDoneSubscriber.receive_with_timeout(run_done_timeout)
+        if calibRunDone is None:
+            return None, ("The Nucleo did not report the end of the run in time. "
+                          "Check the car and the serial connection, then retry the run.")
+
+        return calibPWMData, None
+
+
+    def _emit_run_error(self, message, socketId):
+        get_logger("Calibration").warning(f"Calibration run failed: {message}")
+        self.socketio.emit('Calibration', {
+            'action': 'calibration_run_error',
+            'message': message
+        }, room=socketId)
 
 
     def run_test_run(self, socketId, desired_steer=0):
@@ -418,36 +468,34 @@ class Calibration():
         self.steering_offset = corrected_steer
 
         get_logger("Calibration").info(f"Corrected steer: {corrected_steer}")
-        self.controlCalibSender.send({
-            'Time': self.test_run['time'], 
-            'Speed': self.test_run['speed'], 
-            'Steer': corrected_steer * 10
-        })
+        calibPWMData, error = self._execute_calibration_run(
+            self.test_run['time'],
+            self.test_run['speed'],
+            corrected_steer * 10
+        )
+        if error is not None:
+            self._emit_run_error(error, socketId)
+            return
 
-        # read and consume PWM data to prevent it from being used by the next run (backward calibration)
-        calibPWMData = self.calibPWMDataSubscriber.receive_with_block()
-        if calibPWMData is not None:
-            # dynamically add the test run data to self.commands for polynomial fitting
-            if 'zero' not in self.commands:
-                self.commands['zero'] = []
-            
-            test_run_command = {
-                "desiredSpeed": self.test_run['speed'],
-                "desiredSteer": corrected_steer,
-                "time": self.test_run['time'],
-                "actualSpeed": 0,
-                "actualSteer": 0.0, # the goal of this run is to achieve an actual 0° steer
-                "actualSpeedPWM": 1491, # actual speed 0 pwm
-                "actualSteerPWM": calibPWMData['steerPWM']
-            }
-            self.commands['zero'].append(test_run_command)
+        # dynamically add the test run data to self.commands for polynomial fitting
+        if 'zero' not in self.commands:
+            self.commands['zero'] = []
 
-        calibRunDone = self.calibRunDoneSubscriber.receive_with_block()
-        if calibRunDone is not None:
-            self.socketio.emit('Calibration', {
-                'action': 'calibration_run_done',
-                'corrected_steer': corrected_steer
-            }, room=socketId)
+        test_run_command = {
+            "desiredSpeed": self.test_run['speed'],
+            "desiredSteer": corrected_steer,
+            "time": self.test_run['time'],
+            "actualSpeed": 0,
+            "actualSteer": 0.0, # the goal of this run is to achieve an actual 0° steer
+            "actualSpeedPWM": 1491, # actual speed 0 pwm
+            "actualSteerPWM": calibPWMData['steerPWM']
+        }
+        self.commands['zero'].append(test_run_command)
+
+        self.socketio.emit('Calibration', {
+            'action': 'calibration_run_done',
+            'corrected_steer': corrected_steer
+        }, room=socketId)
 
 
     def handle_measurement_submission(self, dataDict, socketId):
@@ -852,9 +900,11 @@ class Calibration():
     def write_calibration_to_file(self, new_code, type):
         """Write the generated calibration code to the appropriate file."""
         if type == "Speed":
-            filename = "runtime/calibration/templates/speedingmotor.cpp"
+            filename = os.path.join(self.TEMPLATES_DIR, "speedingmotor.cpp")
         elif type == "Steer":
-            filename = "runtime/calibration/templates/steeringmotor.cpp"
+            filename = os.path.join(self.TEMPLATES_DIR, "steeringmotor.cpp")
+        else:
+            raise ValueError(f"Unknown calibration type '{type}'")
         
         start_marker = "// POLYNOMIAL CODE START"
         end_marker = "// POLYNOMIAL CODE END"
@@ -862,7 +912,7 @@ class Calibration():
         with open(filename, "r") as f:
             content = f.read()
 
-        target_file = filename.split('/')[-1]
+        target_file = os.path.basename(filename)
 
         pattern = re.compile(
             f"({start_marker})(.*?)({end_marker})",
@@ -897,11 +947,9 @@ class Calibration():
                 )
                 get_logger("Calibration").info(f"Set calib_inf_limit to {adjusted_inf_limit} (original: {inf_limit}, offset: {offset_scaled})")
 
-        output_dir = "calibration/source/drivers"
-        if not os.path.exists(output_dir):
-            os.makedirs(output_dir)
+        os.makedirs(self.DRIVERS_OUTPUT_DIR, exist_ok=True)
 
-        with open(f"{output_dir}/{target_file}", "w") as f:
+        with open(os.path.join(self.DRIVERS_OUTPUT_DIR, target_file), "w") as f:
             f.write(new_content)
 
 
@@ -915,14 +963,54 @@ class Calibration():
         """
         points = self.collect_calibration_points(type, use_scaling=use_scaling)
         if len(points) < 2:
-            return
+            get_logger("Calibration").warning(f"Not enough {type} calibration points ({len(points)}) to generate code")
+            return False
 
         spline_data, err, _, _ = self.fit_cubic_spline(points, type)
         if spline_data is None:
-            return
+            get_logger("Calibration").warning(f"Could not fit a {type} spline to the calibration points")
+            return False
 
         new_code = self.generate_code_from_spline(spline_data, type)
         self.write_calibration_to_file(new_code, type)
+        return True
+
+
+    def save_calibration(self, socketId):
+        """Generate the calibrated firmware drivers and send them to the frontend as a zip."""
+        error = None
+        zip_data = None
+        try:
+            # start from an empty output folder so files from an earlier save never end up in the zip
+            if os.path.isdir(self.SOURCE_DIR):
+                shutil.rmtree(self.SOURCE_DIR)
+
+            failed = [t for t in ("Speed", "Steer") if not self.calculate_polynomial_coefficients(t)]
+            if failed:
+                error = (f"Could not generate the {' and '.join(failed).lower()} calibration: "
+                         "not enough valid measurements. Complete all calibration runs and try again.")
+            else:
+                zip_data = self.create_source_zip()
+                if zip_data is None:
+                    error = "The calibration files were generated, but the zip archive could not be created."
+        except Exception as e:
+            get_logger("Calibration").error(f"Saving calibration failed: {e}")
+            error = f"Saving calibration failed: {e}"
+
+        if error is None:
+            get_logger("Calibration").info(f"Calibration files generated in {self.DRIVERS_OUTPUT_DIR}")
+            self.socketio.emit('Calibration', {
+                'action': 'calibration_saved',
+                'success': True,
+                'zipData': zip_data
+            }, room=socketId)
+        else:
+            get_logger("Calibration").warning(error)
+            self.socketio.emit('Calibration', {
+                'action': 'calibration_saved',
+                'success': False,
+                'message': error
+            }, room=socketId)
 
 
     def calculate_actual_steer_speed(self, y_back_right, x_back_right, x_front_right, dt):
@@ -1272,34 +1360,33 @@ class Calibration():
 
 
     def create_source_zip(self):
-        """Create a zip file of the source folder and return as base64 string."""
+        """Create a zip file of the source folder and return as base64 string.
+
+        Returns None if the folder holds no files or the archive could not be built.
+        """
         try:
             zip_buffer = BytesIO()
-            
-            source_path = os.path.join(
-                os.path.dirname(__file__),
-                '..',
-                '..',
-                '..',
-                'runtime',
-                'calibration',
-                'source'
-            )
-            source_path = os.path.abspath(source_path)
-            
+            source_path = self.SOURCE_DIR
+            file_count = 0
+
             with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
                 for root, dirs, files in os.walk(source_path):
                     for file in files:
                         file_path = os.path.join(root, file)
                         arcname = os.path.relpath(file_path, os.path.dirname(source_path))
                         zip_file.write(file_path, arcname)
-            
+                        file_count += 1
+
+            if file_count == 0:
+                get_logger("Calibration").error(f"No calibration files found in {source_path}")
+                return None
+
             zip_buffer.seek(0)
             zip_base64 = base64.b64encode(zip_buffer.getvalue()).decode('utf-8')
             return zip_base64
             
         except Exception as e:
-            get_logger("Calibration").info(f"Error creating zip file: {str(e)}")
+            get_logger("Calibration").error(f"Error creating zip file: {str(e)}")
             return None
 
     

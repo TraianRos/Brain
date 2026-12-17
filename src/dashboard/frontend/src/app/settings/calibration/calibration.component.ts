@@ -89,6 +89,8 @@ export class CalibrationComponent implements OnInit, OnDestroy, OnChanges, After
   calibrationMeasurementsMessage: string | null = null;
   calibrationMeasurementsMessageType: 'success' | 'error' | null = null;
   private calibrationMeasurementsMessageTimeout: ReturnType<typeof setTimeout> | null = null;
+  // substep the last run was started from, to return there if the run fails
+  private lastRunSubstepId: string | null = null;
   isSavingMeasurements: boolean = false;
   isLoadingMeasurements: boolean = false;
   
@@ -223,7 +225,10 @@ export class CalibrationComponent implements OnInit, OnDestroy, OnChanges, After
     if (!this.testRunCompleted) incomplete.push('Test Run');
     
     if (incomplete.length === 0) {
-      return 'Save the new calibration settings.';
+      return 'Save the new calibration settings. "Save & Download" generates calibrated '
+        + '<code>steeringmotor.cpp</code> and <code>speedingmotor.cpp</code> and downloads them as a zip. '
+        + 'The values are <strong>not</strong> written to the Nucleo automatically: copy both files into '
+        + '<code>Embedded_Platform/source/drivers/</code>, rebuild the firmware and flash it to the Nucleo.';
     }
     
     let incompleteText: string;
@@ -263,7 +268,12 @@ export class CalibrationComponent implements OnInit, OnDestroy, OnChanges, After
   ngOnInit(): void {
     this.previousStepIndex = this.currentStepIndex;
     this.previousSubstepId = this.currentSubstepId;
-    registerFunction('sendWebSocketMessage', (message: string) => this.webSocketService.sendMessageToFlask(JSON.stringify(message)));
+    registerFunction('sendWebSocketMessage', (message: any) => {
+      if (message?.Action === 'run' || message?.Action === 'test_run') {
+        this.lastRunSubstepId = this.currentSubstepId;
+      }
+      this.webSocketService.sendMessageToFlask(JSON.stringify(message));
+    });
     registerFunction('updateSteeringAngle', (angle: number) => this.updateSteeringAngle(angle));
     registerFunction('conditionalNavigate', (navigationFn: (component: CalibrationComponent) => string) => this.conditionalNavigate(navigationFn));
     registerFunction('resetCalibrationDoneFlag', () => { this.calibrationDoneReceived = false; });
@@ -301,6 +311,12 @@ export class CalibrationComponent implements OnInit, OnDestroy, OnChanges, After
           if (event.corrected_steer !== undefined && event.corrected_steer !== null) {
             this.correctedSteer = event.corrected_steer;
           }
+        } else if (event.action === 'calibration_run_error') {
+          this.isCalibrationRunInProgress = false;
+          this.setCalibrationMeasurementsMessage(event.message || 'The calibration run failed.', 'error', 10000);
+          if (this.lastRunSubstepId) {
+            this.goToSubstep(this.lastRunSubstepId);
+          }
         } else if (event.action === 'calibration_status') {
           this.leftCompleted = event.left || false;
           this.rightCompleted = event.right || false;
@@ -320,6 +336,8 @@ export class CalibrationComponent implements OnInit, OnDestroy, OnChanges, After
             setTimeout(() => {
               this.calibrationSavedSuccessfully = false;
             }, 3000);
+          } else {
+            this.setCalibrationMeasurementsMessage(event.message || 'Saving the calibration failed.', 'error', 10000);
           }
         } else if (event.action === 'polynomial_data') {
           this.polynomialDataAvailable = event.hasData || false;
@@ -670,7 +688,8 @@ export class CalibrationComponent implements OnInit, OnDestroy, OnChanges, After
 
   private setCalibrationMeasurementsMessage(
     message: string | null,
-    type: 'success' | 'error' | null
+    type: 'success' | 'error' | null,
+    durationMs: number = 5000
   ): void {
     if (this.calibrationMeasurementsMessageTimeout) {
       clearTimeout(this.calibrationMeasurementsMessageTimeout);
@@ -685,7 +704,7 @@ export class CalibrationComponent implements OnInit, OnDestroy, OnChanges, After
         this.calibrationMeasurementsMessage = null;
         this.calibrationMeasurementsMessageType = null;
         this.calibrationMeasurementsMessageTimeout = null;
-      }, 5000);
+      }, durationMs);
     }
   }
 

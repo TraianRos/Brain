@@ -125,6 +125,17 @@ def test_lastonly_drains_to_most_recent(queues):
     assert sub.receive() is None
 
 
+def test_receive_with_timeout_returns_none_when_nothing_arrives(queues):
+    sub = messageHandlerSubscriber(queues, StateChange, "fifo")
+    assert sub.receive_with_timeout(0.01) is None
+
+
+def test_receive_with_timeout_returns_pending_message(queues):
+    sub = messageHandlerSubscriber(queues, StateChange, "fifo")
+    sub._pipeSend.send(gateway_envelope(StateChange, "AUTO"))
+    assert sub.receive_with_timeout(0.01) == "AUTO"
+
+
 def test_bad_delivery_mode_falls_back_to_fifo(queues):
     sub = messageHandlerSubscriber(queues, StateChange, "not-a-mode")
     assert sub._deliveryMode == "fifo"

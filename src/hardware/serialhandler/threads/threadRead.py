@@ -194,10 +194,15 @@ class threadRead(ThreadWithStop):
 
             elif action == "vcdCalib":
                 splittedValue = value.split(";")
-                speedPWM = splittedValue[0]
-                steerPWM = splittedValue[1]
-                
-                if speedPWM == "0" and steerPWM == "0":
+                speedPWM = splittedValue[0].strip()
+                steerPWM = splittedValue[1].strip() if len(splittedValue) > 1 else ""
+
+                if not (self.is_float(speedPWM) and self.is_float(steerPWM)):
+                    # The board refused the run (e.g. "kl 30 is required!!" or
+                    # "something went wrong"); no run-done signal will follow.
+                    self.logger.warning(f"Calibration run rejected by Nucleo: {speedPWM}")
+                    self.calibPWMDataSender.send({"error": speedPWM})
+                elif speedPWM == "0" and steerPWM == "0":
                     self.calibRunDoneSender.send(True)
                 else:
                     self.calibPWMDataSender.send({"speedPWM": speedPWM, "steerPWM": steerPWM})

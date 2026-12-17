@@ -94,6 +94,20 @@ def test_vcdcalib_nonzero_sends_pwm_data(reader):
     )
 
 
+def test_vcdcalib_firmware_framing_signals_run_done(reader):
+    # firmware sends "@vcdCalib:0;0;;\r\n" at the end of a run
+    reader.send_queue("@vcdCalib:0;0;;")
+    reader.calibRunDoneSender.send.assert_called_once_with(True)
+    reader.calibPWMDataSender.send.assert_not_called()
+
+
+@pytest.mark.parametrize("reply", ["kl 30 is required!!", "something went wrong"])
+def test_vcdcalib_rejection_is_forwarded_as_error(reader, reply):
+    reader.send_queue(f"@vcdCalib:{reply};;")
+    reader.calibPWMDataSender.send.assert_called_once_with({"error": reply})
+    reader.calibRunDoneSender.send.assert_not_called()
+
+
 def test_alive_signal(reader):
     reader.send_queue("@alive:1")
     reader.aliveSignalSender.send.assert_called_once_with(True)
@@ -158,4 +172,4 @@ def test_enable_timer_is_daemon_and_cancelled_on_stop(monkeypatch):
     reader.stop()
 
     assert timers[0].cancelled
-    assert reader._queueTimer is None
+    assert reader._queueTimer is None

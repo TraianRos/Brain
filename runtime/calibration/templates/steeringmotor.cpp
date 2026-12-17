@@ -48,18 +48,16 @@ namespace drivers{
     CSteeringMotor::CSteeringMotor(
             PinName f_pwm_pin, 
             int f_inf_limit, 
-            int f_sup_limit,
-            UnbufferedSerial& f_serial
+            int f_sup_limit
         )
         :m_pwm_pin(f_pwm_pin)
         ,m_inf_limit(f_inf_limit)
         ,m_sup_limit(f_sup_limit)
-        , m_serial(f_serial)
     {
         // Wait for Nucleo startup stabilization to prevent erratic motor 
         // behavior caused by power-on reset cycles affecting PWM signals
         // potentially resulting in chaotic left/right motor oscillations. 
-        ThisThread::sleep_for(chrono::milliseconds(10000));
+        ThisThread::sleep_for(chrono::milliseconds(11000));
 
         m_pwm_pin.pulsewidth_us(zero_default);
     };
@@ -153,6 +151,7 @@ namespace drivers{
     {
         int64_t y=zero_default;
         // POLYNOMIAL CODE START
+
         // POLYNOMIAL CODE END
         return (int)y;
     }
@@ -177,4 +176,21 @@ namespace drivers{
         }
 
     };
+
+    int CSteeringMotor::get_upper_limit(){
+        if(calibrated == 1){
+            return calib_sup_limit;
+        } else{
+            return m_sup_limit;
+        }
+    };
+
+    int CSteeringMotor::get_lower_limit(){
+        if(calibrated == 1){
+            return calib_inf_limit;
+        } else{
+            return m_inf_limit;
+        }
+    };
+
 }; // namespace hardware::drivers

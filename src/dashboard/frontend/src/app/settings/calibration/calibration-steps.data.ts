@@ -42,7 +42,7 @@ export const CALIBRATION_STEPS: CalibrationStep[] = [
     title: 'Track',
     description: {
       enable: true,
-      text: 'Lay out a straight line with a minimum length of 3 meters. Ensure there is at least 3 meters of unobstructed space on the side where the vehicle will be calibrated.'
+      text: 'Lay out a straight line with a minimum length of 3 meters. Ensure there is at least 3 meters of unobstructed space on the side where the vehicle will be calibrated. The car must be in KL 30 for the calibration runs.'
     },
     image: {
       enable: true,

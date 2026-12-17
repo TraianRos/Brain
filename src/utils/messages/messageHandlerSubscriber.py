@@ -94,6 +94,17 @@ class messageHandlerSubscriber:
                 get_logger("Message Handler").warning(f"Message type and value type are not matching. {self._message} received: {messageType} expected: {self._message.msgType.value}")
             return message["value"]
         
+    def receive_with_timeout(self, timeout):
+        """
+        Waits at most `timeout` seconds for a message in the pipe.
+
+        Returns:
+            The received message, or None if nothing arrived in time.
+        """
+        if not self._pipeRecv.poll(timeout):
+            return None
+        return self.receive_with_block()
+
     def empty(self):
         """
         Empties the receiving pipe of any existing data.

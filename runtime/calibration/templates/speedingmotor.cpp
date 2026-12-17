@@ -46,13 +46,11 @@ namespace drivers{
     CSpeedingMotor::CSpeedingMotor(
             PinName f_pwm_pin, 
             int f_inf_limit, 
-            int f_sup_limit,
-            UnbufferedSerial& f_serial
+            int f_sup_limit
         )
         : m_pwm_pin(f_pwm_pin)
         , m_inf_limit(f_inf_limit)
         , m_sup_limit(f_sup_limit)
-        , m_serial(f_serial)
     {
         // Set the ms_period on the pwm_pin
         m_pwm_pin.period_ms(ms_period); 
@@ -96,6 +94,7 @@ namespace drivers{
     {
         int64_t y=zero_default;
         // POLYNOMIAL CODE START
+
         // POLYNOMIAL CODE END
         return (int)y;
     }
@@ -104,7 +103,7 @@ namespace drivers{
      */
     void CSpeedingMotor::setBrake()
     {
-        m_pwm_pin.write(zero_default);
+        m_pwm_pin.pulsewidth_us(zero_default);
     };
 
     /**
@@ -187,4 +186,21 @@ namespace drivers{
         }
 
     };
+
+    int CSpeedingMotor::get_upper_limit(){
+        if(calibrated == 1){
+            return calib_sup_limit;
+        } else{
+            return m_sup_limit;
+        }
+    };
+
+    int CSpeedingMotor::get_lower_limit(){
+        if(calibrated == 1){
+            return calib_inf_limit;
+        } else{
+            return m_inf_limit;
+        }
+    };
+
 }; // namespace hardware::drivers
