@@ -29,5 +29,10 @@ Open the dashboard at [http://localhost:4200](http://localhost:4200). Press `Ctr
 
 The Brain container automatically starts with `--dev`, as set in the Dockerfile. To disable dev mode, remove `--dev` from the Dockerfile's `CMD` and rebuild with `docker compose up --build`.
 
+## Running on the car
+
+Updating Brain on the Raspberry Pi, flashing the Nucleo from the Pi and
+applying a new calibration: [docs/raspberry-pi-operations.md](docs/raspberry-pi-operations.md).
+
 ## The documentation is available in more details here:
 [Documentation](https://bosch-future-mobility-challenge-documentation.readthedocs-hosted.com/)
